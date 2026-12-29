@@ -51,6 +51,9 @@ func (b *backend) configRead(ctx context.Context, req *logical.Request, _ *frame
 }
 
 func (b *backend) configWrite(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+	if resp := refuseUnknownFields(req, d); resp != nil {
+		return resp, nil
+	}
 	c := config{ManagementKey: d.Get("management_key").(string)}
 	if c.ManagementKey == "" {
 		return logical.ErrorResponse("management_key is required"), nil

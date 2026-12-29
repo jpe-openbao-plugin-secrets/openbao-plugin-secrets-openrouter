@@ -3,6 +3,8 @@ package openrouter
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -35,4 +37,19 @@ func newBackend() *backend {
 		Secrets:        []*framework.Secret{b.secretKey()},
 	}
 	return b
+}
+
+// refuseUnknownFields gives an error response that names every field the path does not know, or nil.
+func refuseUnknownFields(req *logical.Request, d *framework.FieldData) *logical.Response {
+	var unknown []string
+	for field := range req.Data {
+		if d.Schema[field] == nil {
+			unknown = append(unknown, field)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	slices.Sort(unknown)
+	return logical.ErrorResponse("nothing stored, unknown fields: %s", strings.Join(unknown, ", "))
 }

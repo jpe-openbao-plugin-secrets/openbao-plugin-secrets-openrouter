@@ -39,6 +39,11 @@ bao read openrouter/creds/agent
 OpenRouter gets an expiry with every key, so a key ends there even when OpenBao cannot delete it. The maximum lease time of
 the mount shortens it when that is less than the `ttl` of the role.
 
+A role that is written without `ttl` keeps the one it has. A field with an unknown name is refused.
+
+End all leases before `config` moves to another account or workspace, because the engine deletes keys with the management key
+in `config`. Every key ends within a day anyway.
+
 Give the right to write `config` and `roles/*` to administrators only, and give everybody else `creds/<name>`.
 
 ### Limit the total spending

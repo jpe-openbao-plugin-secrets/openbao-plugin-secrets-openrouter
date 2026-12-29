@@ -159,6 +159,22 @@ func TestRoles(t *testing.T) {
 	}
 }
 
+func TestUnknownFieldsAreRefused(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	for path, data := range map[string]map[string]any{
+		"roles/agent": {"limit_usd": 1.0, "tll": "5m"},
+		"config":      {"management_key": goodKey, "managment_key": otherKey},
+	} {
+		_, err := e.do(logical.UpdateOperation, path, data)
+		if err == nil || !strings.Contains(err.Error(), "tll") && !strings.Contains(err.Error(), "managment_key") {
+			t.Errorf("%s: error is %v", path, err)
+		}
+		if got := e.must(logical.ReadOperation, path, nil); got != nil {
+			t.Errorf("%s was stored: %v", path, got.Data)
+		}
+	}
+}
+
 func TestRoleKeepsItsTTL(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
 	e.must(logical.UpdateOperation, "roles/agent", map[string]any{"limit_usd": 1.0, "ttl": "5m"})

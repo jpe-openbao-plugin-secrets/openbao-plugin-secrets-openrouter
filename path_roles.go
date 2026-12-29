@@ -70,6 +70,9 @@ func (b *backend) roleRead(ctx context.Context, req *logical.Request, d *framewo
 }
 
 func (b *backend) roleWrite(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+	if resp := refuseUnknownFields(req, d); resp != nil {
+		return resp, nil
+	}
 	r := role{TTL: time.Duration(d.Get("ttl").(int)) * time.Second, LimitUSD: d.Get("limit_usd").(float64)}
 	if _, given := d.GetOk("ttl"); !given {
 		old, err := getRole(ctx, req.Storage, d.Get("name").(string))
