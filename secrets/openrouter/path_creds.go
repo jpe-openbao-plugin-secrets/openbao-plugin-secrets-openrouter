@@ -56,6 +56,9 @@ type createRequest struct {
 }
 
 func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
+	if resp := refuseUnknownFields(req, d); resp != nil {
+		return resp, nil
+	}
 	name := d.Get("name").(string)
 	r, err := getRole(ctx, req.Storage, name)
 	if err != nil {

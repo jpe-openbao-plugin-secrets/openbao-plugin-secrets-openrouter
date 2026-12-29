@@ -183,8 +183,10 @@ func TestUnknownFieldsAreRefused(t *testing.T) {
 			t.Errorf("%s was stored: %v", path, got.Data)
 		}
 	}
-	if _, err := e.do(logical.ListOperation, "roles/", map[string]any{"limti": 1}); err == nil || !strings.Contains(err.Error(), "limti") {
-		t.Errorf("roles/: error is %v", err)
+	for path, op := range map[string]logical.Operation{"roles/": logical.ListOperation, "creds/agent": logical.ReadOperation} {
+		if _, err := e.do(op, path, map[string]any{"limti": 1}); err == nil || !strings.Contains(err.Error(), "limti") {
+			t.Errorf("%s: error is %v", path, err)
+		}
 	}
 }
 
