@@ -255,6 +255,20 @@ func TestRevoke(t *testing.T) {
 	}
 }
 
+func TestManagementKeyFollowsNoRedirect(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("the other server got a request, with a key: %t", r.Header.Get("Authorization") != "")
+	}))
+	defer other.Close()
+	redirects := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer redirects.Close()
+	e.baseURL = redirects.URL
+	if _, err := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": goodKey}); err == nil {
+		t.Fatal("a redirect counts as a good answer")
+	}
+}
+
 func TestErrorsHoldNoKey(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
 	if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err == nil {

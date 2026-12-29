@@ -9,7 +9,11 @@ import (
 	"time"
 )
 
-var httpClient = &http.Client{Timeout: 15 * time.Second}
+var httpClient = &http.Client{
+	Timeout: 15 * time.Second,
+	// The management key goes to OpenRouter only: a redirect counts as an error.
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // statusError names the call and the status only: an answer of OpenRouter can hold a key.
 type statusError struct {
