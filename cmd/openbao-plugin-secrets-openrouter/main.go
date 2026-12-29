@@ -13,10 +13,6 @@ func main() {
 	logger := hclog.New(&hclog.LoggerOptions{})
 	apiClientMeta := &api.PluginAPIClientMeta{}
 	flags := apiClientMeta.FlagSet()
-	if len(os.Args) == 0 {
-		logger.Error("process arguments are unavailable")
-		os.Exit(2)
-	}
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		logger.Error("parse plugin flags", "error", err)
 		os.Exit(2)
