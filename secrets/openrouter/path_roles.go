@@ -150,6 +150,8 @@ func (b *backend) roleWrite(ctx context.Context, req *logical.Request, d *framew
 	name := d.Get("name").(string)
 	ttl, ttlGiven := d.GetOk("ttl")
 	invalidTTL := false
+	b.roleLock.Lock()
+	defer b.roleLock.Unlock()
 	err := logical.WithTransaction(ctx, req.Storage, func(s logical.Storage) error {
 		r := role{TTL: time.Duration(d.Get("ttl").(int)) * time.Second, LimitUSD: limitUSD}
 		if ttlGiven {

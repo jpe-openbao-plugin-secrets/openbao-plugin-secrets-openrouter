@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -18,6 +19,9 @@ var version string
 type backend struct {
 	*framework.Backend
 	baseURL string
+
+	// roleLock lets one role write end before the next one reads: colliding transactions would fail.
+	roleLock sync.Mutex
 }
 
 // Factory returns a configured instance of the engine.

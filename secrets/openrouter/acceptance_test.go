@@ -76,7 +76,7 @@ func TestAcceptance(t *testing.T) {
 		err := b.call(pollCtx, apiKey, http.MethodGet, "/key", nil, nil)
 		if err != nil {
 			var status statusError
-			if errors.As(err, &status) && status.status >= http.StatusBadRequest && status.status < http.StatusInternalServerError {
+			if errors.As(err, &status) && status.status == http.StatusUnauthorized {
 				break
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
