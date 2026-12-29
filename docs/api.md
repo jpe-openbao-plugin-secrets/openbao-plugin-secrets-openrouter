@@ -24,7 +24,9 @@ Example answer:
 
 Method: LIST.
 
-Fields: after is the name after which the list starts; limit is the maximum number of names, with all names returned when it is not set or is not positive. The response field keys contains the page of role names.
+Fields: after is the name after which the list starts. Limit is the maximum number of names.
+All names are returned when limit is not set or is not positive. The response field keys
+contains the page of role names.
 
 Example command:
 
@@ -38,11 +40,13 @@ Example answer:
 {"keys":["agent","batch"]}
 ~~~
 
-## roles/<name>
+## `roles/<name>`
 
 Methods: GET, PUT or POST, DELETE.
 
-Fields: name is the role path value; limit_usd is required on writes; ttl is an optional key lifetime in seconds and defaults to one hour for a new role. A write without ttl keeps the stored lifetime. Reads return ttl and limit_usd.
+Fields: name is the role path value; limit_usd is required on writes; ttl is an optional
+key lifetime in seconds. New roles default to one hour. Writes without ttl keep the stored
+lifetime; reads return ttl and limit_usd.
 
 Example command:
 
@@ -56,9 +60,10 @@ Example answer:
 {"ttl":600,"limit_usd":0.01}
 ~~~
 
-## creds/<name>
+## `creds/<name>`
 
-Method: GET. This creates a new provider key and a lease; the lease is not renewable, and revocation deletes the provider key.
+Method: GET. This creates a provider key and a lease. The lease is not renewable;
+revocation deletes the provider key.
 
 Fields: name is the stored role to issue from. The response contains the issued key.
 

@@ -18,6 +18,7 @@ import (
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/helper/consts"
 	"github.com/openbao/openbao/sdk/v2/logical"
+	"github.com/openbao/openbao/sdk/v2/physical/inmem"
 )
 
 const goodKey, otherKey = "management-one", "management-two"
@@ -373,6 +374,11 @@ func TestRoleListStartsAfterName(t *testing.T) {
 
 func TestConcurrentRoleWritesKeepMergedTTL(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
+	physicalStorage, err := inmem.NewInmem(nil, nil)
+	if err != nil {
+		t.Fatal("transactional storage setup failed")
+	}
+	e.storage = logical.NewLogicalStorage(physicalStorage)
 	e.must(logical.CreateOperation, "roles/agent", map[string]any{"limit_usd": 1.0, "ttl": "5m"})
 	start := make(chan struct{})
 	var wg sync.WaitGroup
