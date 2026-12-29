@@ -3,6 +3,7 @@ package openrouter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbao/openbao/sdk/v2/helper/consts"
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
 
@@ -196,6 +198,23 @@ func TestManyRequestsAtOnce(t *testing.T) {
 	wg.Wait()
 	if len(e.fake.keys) != 20 {
 		t.Fatalf("%d keys were made", len(e.fake.keys))
+	}
+}
+
+func TestOnlyTheActiveNodeMakesKeys(t *testing.T) {
+	for name, state := range map[string]consts.ReplicationState{
+		"standby":   consts.ReplicationPerformanceStandby,
+		"secondary": consts.ReplicationPerformanceSecondary,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, 48*time.Hour)
+			e.setup()
+			e.System().(*logical.StaticSystemView).ReplicationStateVal = state
+			_, err := e.do(logical.ReadOperation, "creds/agent", nil)
+			if e.fake.made != 0 || !errors.Is(err, logical.ErrReadOnly) { // the store sends the call to the active node
+				t.Fatalf("%d keys were made, error is %v", e.fake.made, err)
+			}
+		})
 	}
 }
 

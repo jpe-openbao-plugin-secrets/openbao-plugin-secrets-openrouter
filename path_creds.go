@@ -17,7 +17,12 @@ func (b *backend) pathCreds() *framework.Path {
 		HelpSynopsis: "Make a new API key for a role.",
 		Fields:       map[string]*framework.FieldSchema{"name": {Type: framework.TypeString, Description: "Name of the role"}},
 		Operations: map[logical.Operation]framework.OperationHandler{
-			logical.ReadOperation: &framework.PathOperation{Callback: b.credsRead},
+			logical.ReadOperation: &framework.PathOperation{
+				Callback: b.credsRead,
+				// Only the active node can store what the provider hands out.
+				ForwardPerformanceStandby:   true,
+				ForwardPerformanceSecondary: true,
+			},
 		},
 	}
 }
