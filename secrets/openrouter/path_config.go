@@ -22,8 +22,10 @@ type config struct {
 
 func (b *backend) pathConfig() *framework.Path {
 	return &framework.Path{
-		Pattern:      configPath,
-		HelpSynopsis: "Set the management key. OpenRouter has to accept it before it replaces the old one.",
+		Pattern:         configPath,
+		HelpSynopsis:    "Set the management key. OpenRouter has to accept it before it replaces the old one.",
+		HelpDescription: "Stores the required management_key after checking it with OpenRouter. Reads return a short fingerprint instead of the key.",
+		DisplayAttrs:    &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationSuffix: "config"},
 		Fields: map[string]*framework.FieldSchema{
 			"management_key": {
 				Type:         framework.TypeString,
@@ -33,9 +35,51 @@ func (b *backend) pathConfig() *framework.Path {
 			},
 		},
 		Operations: map[logical.Operation]framework.OperationHandler{
-			logical.ReadOperation:   &framework.PathOperation{Callback: b.configRead},
-			logical.UpdateOperation: &framework.PathOperation{Callback: b.configWrite},
-			logical.DeleteOperation: &framework.PathOperation{Callback: b.configDelete},
+			logical.ReadOperation: &framework.PathOperation{
+				Callback: b.configRead,
+				Summary:  "Read the management key fingerprint",
+				Responses: map[int][]framework.Response{http.StatusOK: {{
+					Description: "The fingerprint of the stored management key.",
+					Fields: map[string]*framework.FieldSchema{
+						"fingerprint": {Type: framework.TypeString, Description: "Short fingerprint of the management key"},
+					},
+				}}, http.StatusNoContent: {{Description: "No management key is configured."}}},
+				DisplayAttrs: &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationVerb: "read", OperationSuffix: "config"},
+			},
+			logical.CreateOperation: &framework.PathOperation{
+				Callback: b.configWrite,
+				Summary:  "Create the management key configuration",
+				Responses: map[int][]framework.Response{http.StatusNoContent: {{
+					Description: "The management key was stored.",
+				}}},
+				ForwardPerformanceStandby:   true,
+				ForwardPerformanceSecondary: true,
+				DisplayAttrs:                &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationVerb: "create", OperationSuffix: "config"},
+			},
+			logical.UpdateOperation: &framework.PathOperation{
+				Callback: b.configWrite,
+				Summary:  "Update the management key configuration",
+				Responses: map[int][]framework.Response{http.StatusNoContent: {{
+					Description: "The management key was stored.",
+				}}},
+				ForwardPerformanceStandby:   true,
+				ForwardPerformanceSecondary: true,
+				DisplayAttrs:                &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationVerb: "update", OperationSuffix: "config"},
+			},
+			logical.DeleteOperation: &framework.PathOperation{
+				Callback: b.configDelete,
+				Summary:  "Delete the management key configuration",
+				Responses: map[int][]framework.Response{http.StatusNoContent: {{
+					Description: "The management key configuration was deleted.",
+				}}},
+				ForwardPerformanceStandby:   true,
+				ForwardPerformanceSecondary: true,
+				DisplayAttrs:                &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationVerb: "delete", OperationSuffix: "config"},
+			},
+		},
+		ExistenceCheck: func(ctx context.Context, req *logical.Request, _ *framework.FieldData) (bool, error) {
+			entry, err := req.Storage.Get(ctx, configPath)
+			return entry != nil, err
 		},
 	}
 }

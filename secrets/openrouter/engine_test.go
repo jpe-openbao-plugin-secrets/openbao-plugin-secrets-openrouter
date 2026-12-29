@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/helper/consts"
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
@@ -24,9 +25,10 @@ const goodKey, otherKey = "management-one", "management-two"
 // fakeOpenRouter answers the key calls of the OpenRouter API and keeps its keys in memory.
 type fakeOpenRouter struct {
 	sync.Mutex
-	keys   map[string]createRequest
-	made   int
-	answer int // when set, the status of every call, with a body that holds a secret
+	keys       map[string]createRequest
+	made       int
+	answer     int // when set, the status of every call, with a body that holds a secret
+	answerBody string
 }
 
 func (f *fakeOpenRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +39,11 @@ func (f *fakeOpenRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f.answer != 0:
 		w.WriteHeader(f.answer)
-		fmt.Fprintf(w, `{"key":"leaked-%s"}`, auth)
+		if f.answerBody != "" {
+			fmt.Fprint(w, f.answerBody)
+		} else {
+			fmt.Fprintf(w, `{"key":"leaked-%s"}`, auth)
+		}
 	case auth == "inference-key" && r.URL.Path == "/key":
 		fmt.Fprint(w, `{"data":{"is_management_key":false}}`)
 	case auth != goodKey && auth != otherKey:
@@ -305,5 +311,95 @@ func TestErrorsHoldNoKey(t *testing.T) {
 	e.must(logical.DeleteOperation, "config", nil)
 	if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("without a config the error is %v", err)
+	}
+}
+
+// TestPathsComplete checks that every path carries what the API documentation and policies need.
+func TestPathsComplete(t *testing.T) {
+	for _, p := range newBackend().Paths {
+		t.Run(p.Pattern, func(t *testing.T) {
+			if p.HelpSynopsis == "" || p.HelpDescription == "" {
+				t.Error("synopsis or description is missing")
+			}
+			if p.DisplayAttrs == nil || p.DisplayAttrs.OperationPrefix == "" {
+				t.Error("operation name is missing")
+			}
+			for name, field := range p.Fields {
+				if field.Description == "" {
+					t.Errorf("field %q has no description", name)
+				}
+			}
+			for op, handler := range p.Operations {
+				if len(handler.Properties().Responses) == 0 {
+					t.Errorf("operation %q declares no response", op)
+				}
+			}
+			if p.Operations[logical.DeleteOperation] != nil && (p.Operations[logical.CreateOperation] == nil || p.ExistenceCheck == nil) {
+				t.Error("a stored object needs a create operation and an existence check")
+			}
+			if p.Operations[logical.ListOperation] != nil && (p.Fields["after"] == nil || p.Fields["limit"] == nil) {
+				t.Error("the list is not paged")
+			}
+		})
+	}
+}
+
+func TestRoleExistenceCheck(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	path := e.pathRole()
+	data := &framework.FieldData{Raw: map[string]any{"name": "agent"}, Schema: path.Fields}
+	req := &logical.Request{Storage: e.storage}
+	exists, err := path.ExistenceCheck(context.Background(), req, data)
+	if err != nil || exists {
+		t.Fatalf("before write: exists %t, error %v", exists, err)
+	}
+	e.must(logical.CreateOperation, "roles/agent", map[string]any{"limit_usd": 1.0})
+	exists, err = path.ExistenceCheck(context.Background(), req, data)
+	if err != nil || !exists {
+		t.Fatalf("after write: exists %t, error %v", exists, err)
+	}
+}
+
+func TestRoleListStartsAfterName(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	for _, name := range []string{"alpha", "bravo", "charlie"} {
+		e.must(logical.CreateOperation, "roles/"+name, map[string]any{"limit_usd": 1.0})
+	}
+	got := e.must(logical.ListOperation, "roles/", map[string]any{"after": "alpha", "limit": 1}).Data["keys"]
+	if fmt.Sprint(got) != "[bravo]" {
+		t.Fatalf("page after alpha is %v", got)
+	}
+}
+
+func TestConcurrentRoleWritesKeepMergedTTL(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	e.must(logical.CreateOperation, "roles/agent", map[string]any{"limit_usd": 1.0, "ttl": "5m"})
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Go(func() {
+			<-start
+			data := map[string]any{"limit_usd": 1.0}
+			if i == 0 {
+				data["ttl"] = "10m"
+			}
+			if _, err := e.do(logical.UpdateOperation, "roles/agent", data); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if got := e.must(logical.ReadOperation, "roles/agent", nil).Data["ttl"]; got != int64(600) {
+		t.Fatalf("role ttl is %v", got)
+	}
+}
+
+func TestProviderResponseTooLarge(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	e.fake.answer = http.StatusOK
+	e.fake.answerBody = strings.Repeat("x", maxResponseBytes+1)
+	if _, err := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": goodKey}); err == nil || !strings.Contains(err.Error(), "1 MiB") {
+		t.Fatal("oversized provider answer was accepted")
 	}
 }

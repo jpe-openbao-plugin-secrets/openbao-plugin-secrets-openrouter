@@ -15,15 +15,25 @@ import (
 
 func (b *backend) pathCreds() *framework.Path {
 	return &framework.Path{
-		Pattern:      "creds/" + framework.GenericNameRegex("name"),
-		HelpSynopsis: "Make a new API key for a role.",
-		Fields:       map[string]*framework.FieldSchema{"name": {Type: framework.TypeString, Description: "Name of the role"}},
+		Pattern:         "creds/" + framework.GenericNameRegex("name"),
+		HelpSynopsis:    "Make a new API key for a role.",
+		HelpDescription: "Creates an OpenRouter API key for a stored role and requires a configured management key. The response contains the issued key and a lease that can revoke it.",
+		DisplayAttrs:    &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationSuffix: "credentials"},
+		Fields:          map[string]*framework.FieldSchema{"name": {Type: framework.TypeString, Description: "Name of the role"}},
 		Operations: map[logical.Operation]framework.OperationHandler{
 			logical.ReadOperation: &framework.PathOperation{
 				Callback: b.credsRead,
+				Summary:  "Issue a key for a role",
+				Responses: map[int][]framework.Response{http.StatusOK: {{
+					Description: "The issued API key and its revocation lease.",
+					Fields: map[string]*framework.FieldSchema{
+						"key": {Type: framework.TypeString, Description: "Issued OpenRouter API key", DisplayAttrs: &framework.DisplayAttributes{Sensitive: true}},
+					},
+				}}},
 				// Only the active node can store what the provider hands out.
 				ForwardPerformanceStandby:   true,
 				ForwardPerformanceSecondary: true,
+				DisplayAttrs:                &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationVerb: "issue", OperationSuffix: "credentials"},
 			},
 		},
 	}

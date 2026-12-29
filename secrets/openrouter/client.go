@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 )
 
+const maxResponseBytes = 1 << 20
+
 var httpClient = &http.Client{
-	Timeout: 15 * time.Second,
+	Timeout: 30 * time.Second,
 	// The management key goes to OpenRouter only: a redirect counts as an error.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
@@ -46,11 +50,18 @@ func (b *backend) call(ctx context.Context, managementKey, method, path string, 
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(answer) > maxResponseBytes {
+		return errors.New("openrouter answer exceeds 1 MiB")
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return statusError{call: method, status: resp.StatusCode}
 	}
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(bytes.NewReader(answer)).Decode(out)
 }

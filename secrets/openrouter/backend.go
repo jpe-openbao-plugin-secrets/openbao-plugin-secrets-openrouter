@@ -12,7 +12,8 @@ import (
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
 
-var version = "v0.1.0-dev"
+// version is set by the release build.
+var version string
 
 type backend struct {
 	*framework.Backend

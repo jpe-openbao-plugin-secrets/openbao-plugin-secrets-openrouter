@@ -60,12 +60,14 @@ old key there. The engine asks OpenRouter about the new key before it stores it.
 
 ## Contributing
 
-Run `go vet ./...` and `go test -race ./...`. The tests use a local stand-in for OpenRouter and need no account. The engine is
-not tested against OpenRouter itself.
+Run `go vet ./...` and `go test -race ./...`. The default tests use a local stand-in for OpenRouter and need no account.
+The optional acceptance test runs against OpenRouter when `BAO_ACC=1` and `OPENROUTER_MANAGEMENT_KEY` is set.
 
 ## License
 
 [Mozilla Public License 2.0](LICENSE).
+
+Engine documentation: [API](docs/api.md) and [provider permissions](docs/permissions.md).
 
 More documentation: <https://docs.jacobpevans.com>
 
