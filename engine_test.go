@@ -1,0 +1,249 @@
+package openrouter
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/openbao/openbao/sdk/v2/logical"
+)
+
+const goodKey, otherKey = "management-one", "management-two"
+
+// fakeOpenRouter answers the key calls of the OpenRouter API and keeps its keys in memory.
+type fakeOpenRouter struct {
+	sync.Mutex
+	keys   map[string]createRequest
+	made   int
+	answer int // when set, the status of every call, with a body that holds a secret
+}
+
+func (f *fakeOpenRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.Lock()
+	defer f.Unlock()
+	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	hash := strings.TrimPrefix(r.URL.Path, "/keys/")
+	switch {
+	case f.answer != 0:
+		w.WriteHeader(f.answer)
+		fmt.Fprintf(w, `{"key":"leaked-%s"}`, auth)
+	case auth == "inference-key" && r.URL.Path == "/key":
+		fmt.Fprint(w, `{"data":{"is_management_key":false}}`)
+	case auth != goodKey && auth != otherKey:
+		w.WriteHeader(http.StatusUnauthorized)
+	case r.URL.Path == "/key":
+		fmt.Fprint(w, `{"data":{"is_management_key":true}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/keys":
+		var in createRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		f.made++
+		id := fmt.Sprintf("hash-%d", f.made)
+		f.keys[id] = in
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"key":"api-key-%d","data":{"hash":%q}}`, f.made, id)
+	case r.Method == http.MethodDelete && f.keys[hash].Name != "":
+		delete(f.keys, hash)
+		fmt.Fprint(w, `{"deleted":true}`)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+type testEngine struct {
+	*testing.T
+	*backend
+	fake    *fakeOpenRouter
+	storage logical.Storage
+}
+
+func newTestEngine(t *testing.T, mountMax time.Duration) testEngine {
+	t.Helper()
+	fake := &fakeOpenRouter{keys: map[string]createRequest{}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	b := newBackend()
+	b.baseURL = server.URL
+	if err := b.Setup(context.Background(), &logical.BackendConfig{
+		System: &logical.StaticSystemView{DefaultLeaseTTLVal: time.Hour, MaxLeaseTTLVal: mountMax},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return testEngine{t, b, fake, &logical.InmemStorage{}}
+}
+
+func (e testEngine) do(op logical.Operation, path string, data map[string]any) (*logical.Response, error) {
+	resp, err := e.HandleRequest(context.Background(), &logical.Request{Operation: op, Path: path, Storage: e.storage, Data: data})
+	if err == nil && resp.IsError() {
+		err = resp.Error()
+	}
+	return resp, err
+}
+
+func (e testEngine) must(op logical.Operation, path string, data map[string]any) *logical.Response {
+	e.Helper()
+	resp, err := e.do(op, path, data)
+	if err != nil {
+		e.Fatalf("%s %s: %v", op, path, err)
+	}
+	return resp
+}
+
+func (e testEngine) setup() {
+	e.Helper()
+	e.must(logical.UpdateOperation, "config", map[string]any{"management_key": goodKey})
+	e.must(logical.UpdateOperation, "roles/agent", map[string]any{"limit_usd": 0.5, "ttl": "24h"})
+}
+
+func TestConfigNeverShowsTheKey(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	if resp := e.must(logical.ReadOperation, "config", nil); resp != nil {
+		t.Fatalf("empty config gives %v", resp.Data)
+	}
+	e.setup()
+	data := e.must(logical.ReadOperation, "config", nil).Data
+	if len(data) != 1 || data["fingerprint"] == "" || strings.Contains(fmt.Sprint(data), goodKey) {
+		t.Fatalf("config shows %v", data)
+	}
+}
+
+func TestConfigKeepsTheOldKeyUnlessTheNewOneWorks(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	e.setup()
+	for _, bad := range []string{"", "unknown", "inference-key"} {
+		if _, err := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": bad}); err == nil {
+			t.Fatalf("key %q was accepted", bad)
+		}
+		if c, err := getConfig(context.Background(), e.storage); err != nil || c.ManagementKey != goodKey {
+			t.Fatalf("after %q the store holds %v, %v", bad, c, err)
+		}
+	}
+	e.must(logical.UpdateOperation, "config", map[string]any{"management_key": otherKey})
+	if c, _ := getConfig(context.Background(), e.storage); c.ManagementKey != otherKey {
+		t.Fatal("the new key was not stored")
+	}
+}
+
+func TestRoles(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	for name, data := range map[string]map[string]any{
+		"no limit":        {},
+		"limit too small": {"limit_usd": 0.0},
+		"limit too large": {"limit_usd": 1000000.0},
+		"limit no number": {"limit_usd": math.NaN()},
+		"over a day":      {"limit_usd": 1.0, "ttl": "24h1s"},
+		"no life":         {"limit_usd": 1.0, "ttl": 0},
+	} {
+		if _, err := e.do(logical.UpdateOperation, "roles/agent", data); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	e.must(logical.UpdateOperation, "roles/agent", map[string]any{"limit_usd": 0.5})
+	if got := e.must(logical.ReadOperation, "roles/agent", nil).Data; got["ttl"] != int64(3600) || got["limit_usd"] != 0.5 {
+		t.Fatalf("role is %v", got)
+	}
+	if got := e.must(logical.ListOperation, "roles/", nil).Data["keys"]; fmt.Sprint(got) != "[agent]" {
+		t.Fatalf("roles are %v", got)
+	}
+	e.must(logical.DeleteOperation, "roles/agent", nil)
+	if got := e.must(logical.ReadOperation, "roles/agent", nil); got != nil {
+		t.Fatalf("deleted role is %v", got.Data)
+	}
+}
+
+func TestKeyEndsWithItsLease(t *testing.T) {
+	for name, tc := range map[string]struct{ mountMax, want time.Duration }{
+		"limit of the role":  {48 * time.Hour, 24 * time.Hour},
+		"limit of the mount": {2 * time.Hour, 2 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, tc.mountMax)
+			e.setup()
+			before := time.Now().Truncate(time.Second)
+			resp := e.must(logical.ReadOperation, "creds/agent", nil)
+			if resp.Data["key"] != "api-key-1" || resp.Secret.TTL != tc.want || resp.Secret.MaxTTL != tc.want || resp.Secret.Renewable {
+				t.Fatalf("lease is %+v", resp.Secret)
+			}
+			sent := e.fake.keys["hash-1"]
+			expires, err := time.Parse(time.RFC3339, sent.ExpiresAtUTC)
+			if err != nil || expires.Before(before.Add(tc.want)) || expires.After(time.Now().Add(tc.want)) {
+				t.Fatalf("key expires at %q, %v", sent.ExpiresAtUTC, err)
+			}
+			if sent.LimitUSD != 0.5 || !sent.IncludeBYOK || sent.Name != "openbao-agent" {
+				t.Fatalf("sent %+v", sent)
+			}
+		})
+	}
+}
+
+func TestManyRequestsAtOnce(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	e.setup()
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(e.fake.keys) != 20 {
+		t.Fatalf("%d keys were made", len(e.fake.keys))
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before func(*fakeOpenRouter)
+		fails  bool
+	}{
+		"key is there":     {before: func(*fakeOpenRouter) {}},
+		"key already gone": {before: func(f *fakeOpenRouter) { clear(f.keys) }},
+		"too many calls":   {before: func(f *fakeOpenRouter) { f.answer = http.StatusTooManyRequests }, fails: true},
+		"key refused":      {before: func(f *fakeOpenRouter) { f.answer = http.StatusForbidden }, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, 48*time.Hour)
+			e.setup()
+			secret := e.must(logical.ReadOperation, "creds/agent", nil).Secret
+			tc.before(e.fake)
+			_, err := e.HandleRequest(context.Background(), &logical.Request{
+				Operation: logical.RevokeOperation, Storage: e.storage, Secret: secret,
+			})
+			if (err != nil) != tc.fails {
+				t.Fatalf("error is %v", err)
+			}
+			if !tc.fails && len(e.fake.keys) != 0 {
+				t.Fatal("the key is still there")
+			}
+		})
+	}
+}
+
+func TestErrorsHoldNoKey(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err == nil {
+		t.Fatal("an unknown role gave a key")
+	}
+	e.setup()
+	e.fake.answer = http.StatusInternalServerError
+	_, credsErr := e.do(logical.ReadOperation, "creds/agent", nil)
+	_, configErr := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": otherKey})
+	for _, err := range []error{credsErr, configErr} {
+		if err == nil || strings.Contains(err.Error(), "leaked") || strings.Contains(err.Error(), "management-") {
+			t.Fatalf("error is %v", err)
+		}
+	}
+	e.fake.answer = 0
+	e.must(logical.DeleteOperation, "config", nil)
+	if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("without a config the error is %v", err)
+	}
+}

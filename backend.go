@@ -1,0 +1,38 @@
+// Package openrouter is an OpenBao secrets engine that issues short-lived OpenRouter API keys.
+package openrouter
+
+import (
+	"context"
+
+	"github.com/openbao/openbao/sdk/v2/framework"
+	"github.com/openbao/openbao/sdk/v2/logical"
+)
+
+var version = "v0.1.0-dev"
+
+type backend struct {
+	*framework.Backend
+	baseURL string
+}
+
+// Factory returns a configured instance of the engine.
+func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
+	b := newBackend()
+	if err := b.Setup(ctx, conf); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func newBackend() *backend {
+	b := &backend{baseURL: "https://openrouter.ai/api/v1"}
+	b.Backend = &framework.Backend{
+		BackendType:    logical.TypeLogical,
+		Help:           "Issues short-lived OpenRouter API keys.",
+		RunningVersion: version,
+		PathsSpecial:   &logical.Paths{SealWrapStorage: []string{configPath}},
+		Paths:          []*framework.Path{b.pathConfig(), b.pathRoles(), b.pathRole(), b.pathCreds()},
+		Secrets:        []*framework.Secret{b.secretKey()},
+	}
+	return b
+}
