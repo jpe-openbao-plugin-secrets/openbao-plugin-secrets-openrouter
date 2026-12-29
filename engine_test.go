@@ -159,6 +159,15 @@ func TestRoles(t *testing.T) {
 	}
 }
 
+func TestRoleKeepsItsTTL(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	e.must(logical.UpdateOperation, "roles/agent", map[string]any{"limit_usd": 1.0, "ttl": "5m"})
+	e.must(logical.UpdateOperation, "roles/agent", map[string]any{"limit_usd": 2.0})
+	if got := e.must(logical.ReadOperation, "roles/agent", nil).Data; got["ttl"] != int64(300) || got["limit_usd"] != 2.0 {
+		t.Fatalf("role is %v", got)
+	}
+}
+
 func TestKeyEndsWithItsLease(t *testing.T) {
 	for name, tc := range map[string]struct{ mountMax, want time.Duration }{
 		"limit of the role":  {48 * time.Hour, 24 * time.Hour},

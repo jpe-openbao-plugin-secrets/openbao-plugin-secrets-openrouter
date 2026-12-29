@@ -71,6 +71,15 @@ func (b *backend) roleRead(ctx context.Context, req *logical.Request, d *framewo
 
 func (b *backend) roleWrite(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
 	r := role{TTL: time.Duration(d.Get("ttl").(int)) * time.Second, LimitUSD: d.Get("limit_usd").(float64)}
+	if _, given := d.GetOk("ttl"); !given {
+		old, err := getRole(ctx, req.Storage, d.Get("name").(string))
+		if err != nil {
+			return nil, err
+		}
+		if old != nil {
+			r.TTL = old.TTL
+		}
+	}
 	if r.TTL <= 0 || r.TTL > maxTTL {
 		return logical.ErrorResponse("ttl must be between 1 second and 24 hours"), nil
 	}
