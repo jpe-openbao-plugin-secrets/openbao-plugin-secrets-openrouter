@@ -50,15 +50,15 @@ func (b *backend) call(ctx context.Context, managementKey, method, path string, 
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return statusError{call: method, status: resp.StatusCode}
+	}
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return err
 	}
 	if len(answer) > maxResponseBytes {
 		return errors.New("openrouter answer exceeds 1 MiB")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return statusError{call: method, status: resp.StatusCode}
 	}
 	if out == nil {
 		return nil
