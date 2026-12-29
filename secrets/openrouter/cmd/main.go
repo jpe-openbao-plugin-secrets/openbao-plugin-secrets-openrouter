@@ -4,7 +4,7 @@ import (
 	"os"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/jpe-openbao-plugin-secrets/openbao-plugin-secrets-openrouter"
+	"github.com/jpe-openbao-plugin-secrets/openbao-plugin-secrets-openrouter/secrets/openrouter"
 	"github.com/openbao/openbao/api/v2"
 	"github.com/openbao/openbao/sdk/v2/plugin"
 )

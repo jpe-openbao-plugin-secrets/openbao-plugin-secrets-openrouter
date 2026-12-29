@@ -10,7 +10,7 @@ OpenBao secrets engine that issues short-lived OpenRouter API keys.
 Build the plugin and copy it into the plugin directory of OpenBao:
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -o openbao-plugin-secrets-openrouter ./cmd/openbao-plugin-secrets-openrouter
+CGO_ENABLED=0 go build -trimpath -o openbao-plugin-secrets-openrouter ./secrets/openrouter/cmd
 ```
 
 Register it by its SHA-256 and mount it:
