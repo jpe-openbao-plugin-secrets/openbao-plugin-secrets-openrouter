@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 // Package openrouter is an OpenBao secrets engine that issues short-lived OpenRouter API keys.
 package openrouter
 
