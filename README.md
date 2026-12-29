@@ -7,7 +7,17 @@ OpenBao secrets engine that issues short-lived OpenRouter API keys.
 
 ## Installation
 
-Build the plugin and copy it into the plugin directory of OpenBao:
+Each release holds the plugin for Linux, macOS and Windows, a list of SHA-256 checksums signed by the release workflow, and an SBOM per file. Check the
+signature and then the file:
+
+```sh
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity https://github.com/jpe-openbao-plugin-secrets/openbao-plugin-secrets-openrouter/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+sha256sum --ignore-missing -c checksums.txt
+```
+
+Or build it. Either way, copy it into the plugin directory of OpenBao:
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o openbao-plugin-secrets-openrouter ./secrets/openrouter/cmd
