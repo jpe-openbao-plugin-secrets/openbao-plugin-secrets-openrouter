@@ -31,9 +31,16 @@ type fakeOpenRouter struct {
 	made       int
 	answer     int // when set, the status of every call, with a body that holds a secret
 	answerBody string
+	delay      time.Duration
 }
 
 func (f *fakeOpenRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.Lock()
+	delay := f.delay
+	f.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
 	f.Lock()
 	defer f.Unlock()
 	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -260,8 +267,10 @@ func TestOnlyTheActiveNodeMakesKeys(t *testing.T) {
 
 func TestRevoke(t *testing.T) {
 	for name, tc := range map[string]struct {
-		before func(*fakeOpenRouter)
-		fails  bool
+		before  func(*fakeOpenRouter)
+		fails   bool
+		retry   bool
+		timeout time.Duration
 	}{
 		"key is there":     {before: func(*fakeOpenRouter) {}},
 		"key already gone": {before: func(f *fakeOpenRouter) { clear(f.keys) }},
@@ -269,21 +278,44 @@ func TestRevoke(t *testing.T) {
 			f.answer, f.answerBody = http.StatusNotFound, strings.Repeat("x", maxResponseBytes+1)
 			clear(f.keys)
 		}},
-		"too many calls": {before: func(f *fakeOpenRouter) { f.answer = http.StatusTooManyRequests }, fails: true},
-		"key refused":    {before: func(f *fakeOpenRouter) { f.answer = http.StatusForbidden }, fails: true},
+		"too many calls":                 {before: func(f *fakeOpenRouter) { f.answer = http.StatusTooManyRequests }, fails: true},
+		"key refused":                    {before: func(f *fakeOpenRouter) { f.answer = http.StatusForbidden }, fails: true},
+		"unauthorized then retry":        {before: func(f *fakeOpenRouter) { f.answer = http.StatusUnauthorized }, fails: true, retry: true},
+		"server error then retry":        {before: func(f *fakeOpenRouter) { f.answer = http.StatusInternalServerError }, fails: true, retry: true},
+		"service unavailable then retry": {before: func(f *fakeOpenRouter) { f.answer = http.StatusServiceUnavailable }, fails: true, retry: true},
+		"late response then retry":       {before: func(f *fakeOpenRouter) { f.delay = 200 * time.Millisecond }, fails: true, retry: true, timeout: 100 * time.Millisecond},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEngine(t, 48*time.Hour)
 			e.setup()
 			secret := e.must(logical.ReadOperation, "creds/agent", nil).Secret
 			tc.before(e.fake)
+			if tc.timeout != 0 {
+				previousClient := httpClient
+				limitedClient := *httpClient
+				limitedClient.Timeout = tc.timeout
+				httpClient = &limitedClient
+				t.Cleanup(func() { httpClient = previousClient })
+			}
 			_, err := e.HandleRequest(context.Background(), &logical.Request{
 				Operation: logical.RevokeOperation, Storage: e.storage, Secret: secret,
 			})
 			if (err != nil) != tc.fails {
 				t.Fatalf("error is %v", err)
 			}
-			if !tc.fails && len(e.fake.keys) != 0 {
+			if tc.retry {
+				e.fake.Lock()
+				e.fake.answer = 0
+				e.fake.delay = 0
+				e.fake.Unlock()
+				_, err := e.HandleRequest(context.Background(), &logical.Request{
+					Operation: logical.RevokeOperation, Storage: e.storage, Secret: secret,
+				})
+				if err != nil {
+					t.Fatalf("second revoke failed: %v", err)
+				}
+			}
+			if (!tc.fails || tc.retry) && len(e.fake.keys) != 0 {
 				t.Fatal("the key is still there")
 			}
 		})

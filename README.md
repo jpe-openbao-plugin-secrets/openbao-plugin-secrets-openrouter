@@ -46,8 +46,10 @@ bao read openrouter/creds/agent
 | `roles/<name>` | read, write, delete | `limit_usd`: what one key may spend; `ttl`: its life, 1 hour by default, at most 24 hours |
 | `creds/<name>` | read | A new API key as a lease that cannot be renewed; the end of the lease deletes the key |
 
-OpenRouter gets an expiry with every key, so a key ends there even when OpenBao cannot delete it. The maximum lease time of
-the mount shortens it when that is less than the `ttl` of the role.
+When a lease ends, the engine deletes the key, though OpenRouter says it may still work for up to 300 seconds while
+deletion propagates ([API documentation](https://openrouter.ai/docs/api/api-reference/api-keys/delete-an-api-key)).
+OpenRouter gets an expiry with every key, so a key ends there even when OpenBao cannot delete it. The maximum lease time
+of the mount shortens it when that is less than the `ttl` of the role.
 
 A role that is written without `ttl` keeps the one it has. A field with an unknown name is refused.
 
@@ -58,9 +60,9 @@ Give the right to write `config` and `roles/*` to administrators only, and give 
 
 ### Limit the total spending
 
-`limit_usd` counts for one key. Nothing here limits how many keys a role gets. Set a budget on the OpenRouter workspace, and
-use a management key that is limited to that workspace. OpenRouter then blocks the requests over the budget, and the engine's
-key cannot change it. See [Workspace Budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets) and
+`limit_usd` applies per key, so set a separate budget on the OpenRouter workspace; nothing here limits how many keys a role
+gets. Use a management key that is limited to that workspace. OpenRouter then blocks the requests over the budget, and
+the engine's key cannot change it. See [Workspace Budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets) and
 [Management API Keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys).
 
 ### Renew the management key
