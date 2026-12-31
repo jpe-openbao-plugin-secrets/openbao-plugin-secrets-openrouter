@@ -60,10 +60,11 @@ Give the right to write `config` and `roles/*` to administrators only, and give 
 
 ### Limit the total spending
 
-`limit_usd` applies per key, so set a separate budget on the OpenRouter workspace; nothing here limits how many keys a role
-gets. Use a management key that is limited to that workspace. OpenRouter then blocks the requests over the budget, and
-the engine's key cannot change it. See [Workspace Budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets) and
-[Management API Keys](https://openrouter.ai/docs/guides/overview/auth/management-api-keys).
+`limit_usd` applies per key. Set a separate [workspace budget](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets)
+to limit the total spending of all keys.
+
+The smallest documented grant for the management key is organization scope with API keys → Read & Write
+and Billing → Read Only. See [provider permissions](docs/permissions.md) for the note on workspace validation.
 
 ### Renew the management key
 
