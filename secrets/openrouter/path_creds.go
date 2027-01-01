@@ -42,8 +42,10 @@ func (b *backend) pathCreds() *framework.Path {
 // secretKey has no Renew: the expiry at OpenRouter is set when the key is made.
 func (b *backend) secretKey() *framework.Secret {
 	return &framework.Secret{
-		Type:   "openrouter_key",
-		Fields: map[string]*framework.FieldSchema{"key": {Type: framework.TypeString, Description: "OpenRouter API key"}},
+		Type: "openrouter_key",
+		Fields: map[string]*framework.FieldSchema{"key": {
+			Type: framework.TypeString, Description: "OpenRouter API key", DisplayAttrs: &framework.DisplayAttributes{Sensitive: true},
+		}},
 		Revoke: b.credsRevoke,
 	}
 }
@@ -88,7 +90,7 @@ func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framew
 	}, &made); err != nil {
 		return nil, err
 	}
-	if made.Key == "" || made.Data.Hash == "" {
+	if made.Key == "" || !pathName(made.Data.Hash) {
 		return nil, errors.New("openrouter answered without a key")
 	}
 

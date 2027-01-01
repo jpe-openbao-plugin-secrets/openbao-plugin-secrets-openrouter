@@ -5,6 +5,7 @@ package openrouter
 import (
 	"cmp"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -147,18 +148,25 @@ func TestConfigNeverShowsTheKey(t *testing.T) {
 	}
 	e.setup()
 	data := e.must(logical.ReadOperation, "config", nil).Data
-	if len(data) != 3 || data["address"] != e.address || data["fingerprint"] == "" || strings.Contains(fmt.Sprint(data), goodKey) {
+	if len(data) != 3 || data["address"] != e.address || data["ca_cert"] != e.caCert || data["fingerprint"] == "" ||
+		strings.Contains(fmt.Sprint(data), goodKey) {
 		t.Fatalf("config shows %v", data)
 	}
 }
 
-func TestConfigStoredWithoutAddressKeepsTheDefault(t *testing.T) {
+func TestAddressDefaultsToOpenRouter(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
+	// A write without an address.
+	written := &framework.FieldData{Raw: map[string]any{}, Schema: e.pathConfig().Fields}
+	if got := written.Get("address"); got != defaultAddress {
+		t.Fatalf("a write without an address takes %v", got)
+	}
+	// A configuration stored before the field existed.
 	if err := e.storage.Put(context.Background(), &logical.StorageEntry{Key: configPath, Value: []byte(`{"management_key":"k"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := getConfig(context.Background(), e.storage); err != nil || c.Address != defaultAddress {
-		t.Fatalf("the configuration is %v, %v", c, err)
+	if c, err := getConfig(context.Background(), e.storage); err != nil || c.Address != defaultAddress || c.ManagementKey != "k" {
+		t.Fatalf("the stored configuration has the address %q, %v", c.Address, err)
 	}
 }
 
@@ -166,22 +174,38 @@ func TestConfigKeepsTheOldKeyUnlessTheNewOneWorks(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
 	e.setup()
 	// Each error names its own guard: another guard that refuses the same input does not pass for it.
-	for want, bad := range map[string]map[string]any{
-		"management_key is required":   e.config(""),
-		"status 401":                   e.config("unknown"),
-		"not a management key":         e.config("inference-key"),
-		"start with https://":          {"address": "http" + strings.TrimPrefix(e.address, "https"), "management_key": otherKey},
-		"failed to verify certificate": {"address": e.address, "management_key": otherKey},
-		"holds no certificate":         {"address": e.address, "ca_cert": "no certificate", "management_key": otherKey},
+	refused := map[string]map[string]any{
+		"management_key is required": e.config(""),
+		"status 401":                 e.config("unknown"),
+		"not a management key":       e.config("inference-key"),
+		// ca_cert is left out: a write replaces every field, so the stored certificate does not count.
+		"failed to verify certificate":            {"address": e.address, "management_key": otherKey},
+		"PEM certificates and nothing else: text": {"address": e.address, "ca_cert": "no certificate", "management_key": otherKey},
+		"PEM certificates and nothing else: key": {
+			"address": e.address, "ca_cert": e.caCert + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("no key")})), "management_key": otherKey,
+		},
+	}
+	for _, address := range []string{
+		"http" + strings.TrimPrefix(e.address, "https"), "https://", e.address + "?q=1", e.address + "?", e.address + "#f", e.address + "#", e.address + "/a/../b",
+		strings.Replace(e.address, "https://", "https://user:password@", 1),
 	} {
+		refused["https:// URL without user, query, fragment or dot segment: "+address] = map[string]any{"address": address, "ca_cert": e.caCert, "management_key": otherKey}
+	}
+	for want, bad := range refused {
+		want, _, _ = strings.Cut(want, ": ")
 		if _, err := e.do(logical.UpdateOperation, "config", bad); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("want %q, error is %v", want, err)
+			t.Fatalf("%v: want %q, error is %v", bad["address"], want, err)
 		}
 		if c, err := getConfig(context.Background(), e.storage); err != nil || c.ManagementKey != goodKey {
-			t.Fatalf("%s: the store holds %v, %v", want, c, err)
+			t.Fatalf("%v: the stored management key changed, or: %v", bad["address"], err)
 		}
 	}
-	e.must(logical.UpdateOperation, "config", e.config(otherKey))
+	good := e.config(otherKey)
+	good["address"] = e.address + "/"
+	e.must(logical.UpdateOperation, "config", good)
+	if got := e.must(logical.ReadOperation, "config", nil).Data["address"]; got != e.address {
+		t.Fatalf("the address is stored as %v", got)
+	}
 	if c, _ := getConfig(context.Background(), e.storage); c.ManagementKey != otherKey {
 		t.Fatal("the new key was not stored")
 	}
@@ -370,8 +394,37 @@ func TestManagementKeyFollowsNoRedirect(t *testing.T) {
 	defer redirects.Close()
 	config := e.config(goodKey)
 	config["address"] = redirects.URL
-	if _, err := e.do(logical.UpdateOperation, "config", config); err == nil {
-		t.Fatal("a redirect counts as a good answer")
+	// Every httptest TLS server has the same certificate, so ca_cert holds for this one too.
+	if _, err := e.do(logical.UpdateOperation, "config", config); err == nil || !strings.Contains(err.Error(), "status 307") {
+		t.Fatalf("a redirect is not refused as one: %v", err)
+	}
+}
+
+func TestCACertReplacesTheSystemCertificates(t *testing.T) {
+	_, _, caCert := newFake(t)
+	client, err := (&config{CACert: caCert}).client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := x509.NewCertPool()
+	only.AppendCertsFromPEM([]byte(caCert))
+	transport := client.Transport.(*http.Transport)
+	if !transport.TLSClientConfig.RootCAs.Equal(only) || transport.TLSClientConfig.InsecureSkipVerify ||
+		transport.Proxy == nil || client.CheckRedirect == nil || client.Timeout == 0 {
+		t.Fatal("the client for ca_cert trusts other certificates, or lost the proxy, the redirect rule or the time limit")
+	}
+}
+
+// The key hash from OpenRouter goes into the path of the call that deletes the key.
+func TestKeyHashThatChangesAPathIsRefused(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	e.setup()
+	e.fake.answer = http.StatusOK
+	for _, hash := range []string{"..", ".", "a/b"} {
+		e.fake.answerBody = fmt.Sprintf(`{"key":"k","data":{"hash":%q}}`, hash)
+		if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err == nil {
+			t.Fatalf("a key with the hash %q was handed out", hash)
+		}
 	}
 }
 
