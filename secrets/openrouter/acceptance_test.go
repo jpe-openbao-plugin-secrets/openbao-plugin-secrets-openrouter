@@ -62,7 +62,8 @@ func TestAcceptance(t *testing.T) {
 	if !ok || apiKey == "" {
 		t.Fatal("credential response has no key")
 	}
-	if err := b.call(ctx, apiKey, http.MethodGet, "/key", nil, nil); err != nil {
+	provider := &config{Address: defaultAddress}
+	if err := provider.call(ctx, apiKey, http.MethodGet, "/key", nil, nil); err != nil {
 		t.Fatalf("issued key was refused: %v", err)
 	}
 
@@ -73,7 +74,7 @@ func TestAcceptance(t *testing.T) {
 	pollCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	for {
-		err := b.call(pollCtx, apiKey, http.MethodGet, "/key", nil, nil)
+		err := provider.call(pollCtx, apiKey, http.MethodGet, "/key", nil, nil)
 		if err != nil {
 			var status statusError
 			if errors.As(err, &status) && status.status == http.StatusUnauthorized {

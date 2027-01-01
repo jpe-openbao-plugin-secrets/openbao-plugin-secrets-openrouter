@@ -5,6 +5,8 @@ package openrouter
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +19,7 @@ const maxResponseBytes = 1 << 20
 
 var httpClient = &http.Client{
 	Timeout: 30 * time.Second,
-	// The management key goes to OpenRouter only: a redirect counts as an error.
+	// The management key goes to the configured address only: a redirect counts as an error.
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
@@ -31,21 +33,40 @@ func (e statusError) Error() string {
 	return fmt.Sprintf("openrouter answered %s with status %d", e.call, e.status)
 }
 
+// client returns the shared HTTP client, or a copy that trusts only ca_cert.
+func (c *config) client() (*http.Client, error) {
+	if c.CACert == "" {
+		return httpClient, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(c.CACert)) {
+		return nil, errors.New("ca_cert holds no certificate")
+	}
+	client := *httpClient
+	// shortcut: one connection per call, keep one transport per configuration when ca_cert is in regular use.
+	client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, DisableKeepAlives: true}
+	return &client, nil
+}
+
 // call sends one request with the management key and decodes a good answer into out, unless out is nil.
-func (b *backend) call(ctx context.Context, managementKey, method, path string, in, out any) error {
+func (c *config) call(ctx context.Context, managementKey, method, path string, in, out any) error {
+	client, err := c.client()
+	if err != nil {
+		return err
+	}
 	var body bytes.Buffer
 	if in != nil {
 		if err := json.NewEncoder(&body).Encode(in); err != nil {
 			return err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, b.baseURL+path, &body)
+	req, err := http.NewRequestWithContext(ctx, method, c.Address+path, &body)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+managementKey)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

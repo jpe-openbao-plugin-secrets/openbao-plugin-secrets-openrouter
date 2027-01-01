@@ -18,7 +18,6 @@ var version string
 
 type backend struct {
 	*framework.Backend
-	baseURL string
 
 	// roleLock lets one role write end before the next one reads: colliding transactions would fail.
 	roleLock sync.Mutex
@@ -34,7 +33,7 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 }
 
 func newBackend() *backend {
-	b := &backend{baseURL: "https://openrouter.ai/api/v1"}
+	b := &backend{}
 	b.Backend = &framework.Backend{
 		BackendType:    logical.TypeLogical,
 		Help:           "Issues short-lived OpenRouter API keys.",

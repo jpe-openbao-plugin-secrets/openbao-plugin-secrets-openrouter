@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
@@ -49,16 +50,16 @@ func (f *fakeOpenRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.answer != 0:
 		w.WriteHeader(f.answer)
 		if f.answerBody != "" {
-			fmt.Fprint(w, f.answerBody)
+			_, _ = fmt.Fprint(w, f.answerBody)
 		} else {
-			fmt.Fprintf(w, `{"key":"leaked-%s"}`, auth)
+			_, _ = fmt.Fprint(w, `{"key":"leaked-management-key"}`)
 		}
 	case auth == "inference-key" && r.URL.Path == "/key":
-		fmt.Fprint(w, `{"data":{"is_management_key":false}}`)
+		_, _ = fmt.Fprint(w, `{"data":{"is_management_key":false}}`)
 	case auth != goodKey && auth != otherKey:
 		w.WriteHeader(http.StatusUnauthorized)
 	case r.URL.Path == "/key":
-		fmt.Fprint(w, `{"data":{"is_management_key":true}}`)
+		_, _ = fmt.Fprint(w, `{"data":{"is_management_key":true}}`)
 	case r.Method == http.MethodPost && r.URL.Path == "/keys":
 		var in createRequest
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -66,13 +67,28 @@ func (f *fakeOpenRouter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("hash-%d", f.made)
 		f.keys[id] = in
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"key":"api-key-%d","data":{"hash":%q}}`, f.made, id)
+		_, _ = fmt.Fprintf(w, `{"key":"api-key-%d","data":{"hash":%q}}`, f.made, id)
 	case r.Method == http.MethodDelete && f.keys[hash].Name != "":
 		delete(f.keys, hash)
-		fmt.Fprint(w, `{"deleted":true}`)
+		_, _ = fmt.Fprint(w, `{"deleted":true}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+// newFake starts the stand-in with TLS and returns it with its address and its certificate.
+func newFake(t *testing.T) (*fakeOpenRouter, string, string) {
+	t.Helper()
+	f := &fakeOpenRouter{keys: map[string]createRequest{}}
+	server := httptest.NewTLSServer(f)
+	t.Cleanup(server.Close)
+	return f, server.URL, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+}
+
+func (f *fakeOpenRouter) issued() int {
+	f.Lock()
+	defer f.Unlock()
+	return len(f.keys)
 }
 
 type testEngine struct {
@@ -80,21 +96,25 @@ type testEngine struct {
 	*backend
 	fake    *fakeOpenRouter
 	storage logical.Storage
+	address string
+	caCert  string
 }
 
 func newTestEngine(t *testing.T, mountMax time.Duration) testEngine {
 	t.Helper()
-	fake := &fakeOpenRouter{keys: map[string]createRequest{}}
-	server := httptest.NewServer(fake)
-	t.Cleanup(server.Close)
+	fake, address, caCert := newFake(t)
 	b := newBackend()
-	b.baseURL = server.URL
 	if err := b.Setup(context.Background(), &logical.BackendConfig{
 		System: &logical.StaticSystemView{DefaultLeaseTTLVal: time.Hour, MaxLeaseTTLVal: mountMax},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return testEngine{t, b, fake, &logical.InmemStorage{}}
+	return testEngine{t, b, fake, &logical.InmemStorage{}, address, caCert}
+}
+
+// config returns a configuration that reaches the stand-in with key.
+func (e testEngine) config(key string) map[string]any {
+	return map[string]any{"address": e.address, "ca_cert": e.caCert, "management_key": key}
 }
 
 func (e testEngine) do(op logical.Operation, path string, data map[string]any) (*logical.Response, error) {
@@ -116,7 +136,7 @@ func (e testEngine) must(op logical.Operation, path string, data map[string]any)
 
 func (e testEngine) setup() {
 	e.Helper()
-	e.must(logical.UpdateOperation, "config", map[string]any{"management_key": goodKey})
+	e.must(logical.UpdateOperation, "config", e.config(goodKey))
 	e.must(logical.UpdateOperation, "roles/agent", map[string]any{"limit_usd": 0.5, "ttl": "24h"})
 }
 
@@ -127,23 +147,41 @@ func TestConfigNeverShowsTheKey(t *testing.T) {
 	}
 	e.setup()
 	data := e.must(logical.ReadOperation, "config", nil).Data
-	if len(data) != 1 || data["fingerprint"] == "" || strings.Contains(fmt.Sprint(data), goodKey) {
+	if len(data) != 3 || data["address"] != e.address || data["fingerprint"] == "" || strings.Contains(fmt.Sprint(data), goodKey) {
 		t.Fatalf("config shows %v", data)
+	}
+}
+
+func TestConfigStoredWithoutAddressKeepsTheDefault(t *testing.T) {
+	e := newTestEngine(t, 48*time.Hour)
+	if err := e.storage.Put(context.Background(), &logical.StorageEntry{Key: configPath, Value: []byte(`{"management_key":"k"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := getConfig(context.Background(), e.storage); err != nil || c.Address != defaultAddress {
+		t.Fatalf("the configuration is %v, %v", c, err)
 	}
 }
 
 func TestConfigKeepsTheOldKeyUnlessTheNewOneWorks(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
 	e.setup()
-	for _, bad := range []string{"", "unknown", "inference-key"} {
-		if _, err := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": bad}); err == nil {
-			t.Fatalf("key %q was accepted", bad)
+	// Each error names its own guard: another guard that refuses the same input does not pass for it.
+	for want, bad := range map[string]map[string]any{
+		"management_key is required":   e.config(""),
+		"status 401":                   e.config("unknown"),
+		"not a management key":         e.config("inference-key"),
+		"start with https://":          {"address": "http" + strings.TrimPrefix(e.address, "https"), "management_key": otherKey},
+		"failed to verify certificate": {"address": e.address, "management_key": otherKey},
+		"holds no certificate":         {"address": e.address, "ca_cert": "no certificate", "management_key": otherKey},
+	} {
+		if _, err := e.do(logical.UpdateOperation, "config", bad); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q, error is %v", want, err)
 		}
 		if c, err := getConfig(context.Background(), e.storage); err != nil || c.ManagementKey != goodKey {
-			t.Fatalf("after %q the store holds %v, %v", bad, c, err)
+			t.Fatalf("%s: the store holds %v, %v", want, c, err)
 		}
 	}
-	e.must(logical.UpdateOperation, "config", map[string]any{"management_key": otherKey})
+	e.must(logical.UpdateOperation, "config", e.config(otherKey))
 	if c, _ := getConfig(context.Background(), e.storage); c.ManagementKey != otherKey {
 		t.Fatal("the new key was not stored")
 	}
@@ -328,10 +366,11 @@ func TestManagementKeyFollowsNoRedirect(t *testing.T) {
 		t.Errorf("the other server got a request, with a key: %t", r.Header.Get("Authorization") != "")
 	}))
 	defer other.Close()
-	redirects := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	redirects := httptest.NewTLSServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
 	defer redirects.Close()
-	e.baseURL = redirects.URL
-	if _, err := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": goodKey}); err == nil {
+	config := e.config(goodKey)
+	config["address"] = redirects.URL
+	if _, err := e.do(logical.UpdateOperation, "config", config); err == nil {
 		t.Fatal("a redirect counts as a good answer")
 	}
 }
@@ -344,7 +383,7 @@ func TestErrorsHoldNoKey(t *testing.T) {
 	e.setup()
 	e.fake.answer = http.StatusInternalServerError
 	_, credsErr := e.do(logical.ReadOperation, "creds/agent", nil)
-	_, configErr := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": otherKey})
+	_, configErr := e.do(logical.UpdateOperation, "config", e.config(otherKey))
 	for _, err := range []error{credsErr, configErr} {
 		if err == nil || strings.Contains(err.Error(), "leaked") || strings.Contains(err.Error(), "management-") {
 			t.Fatalf("error is %v", err)
@@ -457,7 +496,7 @@ func TestProviderResponseTooLarge(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
 	e.fake.answer = http.StatusOK
 	e.fake.answerBody = strings.Repeat("x", maxResponseBytes+1)
-	if _, err := e.do(logical.UpdateOperation, "config", map[string]any{"management_key": goodKey}); err == nil || !strings.Contains(err.Error(), "1 MiB") {
+	if _, err := e.do(logical.UpdateOperation, "config", e.config(goodKey)); err == nil || !strings.Contains(err.Error(), "1 MiB") {
 		t.Fatal("oversized provider answer was accepted")
 	}
 }

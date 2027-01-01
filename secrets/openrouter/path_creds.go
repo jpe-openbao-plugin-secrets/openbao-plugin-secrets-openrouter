@@ -80,7 +80,7 @@ func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framew
 			Hash string `json:"hash"`
 		} `json:"data"`
 	}
-	if err := b.call(ctx, c.ManagementKey, http.MethodPost, "/keys", createRequest{
+	if err := c.call(ctx, c.ManagementKey, http.MethodPost, "/keys", createRequest{
 		Name:         "openbao-" + name,
 		LimitUSD:     r.LimitUSD,
 		IncludeBYOK:  true,
@@ -110,7 +110,7 @@ func (b *backend) credsRevoke(ctx context.Context, req *logical.Request, _ *fram
 	if err != nil {
 		return nil, err
 	}
-	err = b.call(ctx, c.ManagementKey, http.MethodDelete, "/keys/"+url.PathEscape(hash), nil, nil)
+	err = c.call(ctx, c.ManagementKey, http.MethodDelete, "/keys/"+url.PathEscape(hash), nil, nil)
 	var status statusError
 	if errors.As(err, &status) && status.status == http.StatusNotFound {
 		return nil, nil // somebody deleted the key: the lease has nothing left to end
