@@ -41,7 +41,7 @@ bao read openrouter/creds/agent
 
 | Path | Operations | Result |
 | --- | --- | --- |
-| `config` | read, write, delete | The management key; reading shows only a short fingerprint of it |
+| `config` | read, write, delete | The management key, and optionally `address` and `ca_cert`; reading shows only a short fingerprint of the key |
 | `roles` | list | Names of the roles |
 | `roles/<name>` | read, write, delete | `limit_usd`: what one key may spend; `ttl`: its life, 1 hour by default, at most 24 hours |
 | `creds/<name>` | read | A new API key as a lease that cannot be renewed; the end of the lease deletes the key |
@@ -73,7 +73,9 @@ old key there. The engine asks OpenRouter about the new key before it stores it.
 
 ## Contributing
 
-Run `go vet ./...` and `go test -race ./...`. The default tests use a local stand-in for OpenRouter and need no account.
+Run `go vet ./...`, `golangci-lint run ./...` and `go test -race ./...`. The default tests use a local stand-in for
+OpenRouter and need no account. `nix develop` gives Go, the linter and `bao`; with `BAO_TEST_BINARY=bao` the tests also
+run the engine on three OpenBao nodes.
 The optional acceptance test runs against OpenRouter when `BAO_ACC=1` and `OPENROUTER_MANAGEMENT_KEY` is set.
 
 ## License
