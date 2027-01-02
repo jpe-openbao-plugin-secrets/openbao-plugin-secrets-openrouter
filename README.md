@@ -31,6 +31,27 @@ bao plugin register -sha256="$(sha256sum openbao-plugin-secrets-openrouter | cut
 bao secrets enable -path=openrouter -max-lease-ttl=24h openbao-plugin-secrets-openrouter
 ```
 
+### Upgrade
+
+Read the release notes, and check the signature and the file as for an installation. Then give the new program its own file name
+in the plugin directory, register it with its version, and point the mount at that version:
+
+```sh
+version="v<version>"
+install -m 0755 openbao-plugin-secrets-openrouter "<plugin directory>/openbao-plugin-secrets-openrouter-$version"
+bao plugin register -sha256="$(sha256sum openbao-plugin-secrets-openrouter | cut -d' ' -f1)" \
+  -command="openbao-plugin-secrets-openrouter-$version" -version="$version" secret openbao-plugin-secrets-openrouter
+bao secrets tune -plugin-version="$version" openrouter
+bao plugin reload -plugin openbao-plugin-secrets-openrouter
+bao secrets list -detailed
+```
+
+`-version` has to be the version that the program reports, or OpenBao refuses the registration. The mount changes to the new
+program with the reload, and the list then shows the same version twice. The configuration, the roles and the leases stay.
+
+With several OpenBao nodes, copy the program to the plugin directory of every node before you register it, and run the reload on
+every node. See the OpenBao guide [Upgrading plugins](https://openbao.org/docs/guides/upgrade/plugins/).
+
 ## Usage
 
 ```sh
@@ -56,7 +77,17 @@ A role that is written without `ttl` keeps the one it has. A field with an unkno
 End all leases before `config` moves to another account or workspace, because the engine deletes keys with the management key
 in `config`. Every key ends within a day anyway.
 
-Give the right to write `config` and `roles/*` to administrators only, and give everybody else `creds/<name>`.
+### Policy of a caller
+
+A caller needs `read` on the one role it uses, and nothing else of this engine:
+
+```hcl
+path "openrouter/creds/agent" {
+  capabilities = ["read"]
+}
+```
+
+Give the right to write `config` and `roles/*` to administrators only.
 
 ### Limit the total spending
 
@@ -68,7 +99,8 @@ and Billing → Read Only. See [provider permissions](docs/permissions.md) for t
 
 ### Renew the management key
 
-OpenRouter makes and deletes management keys only on its website. Make the new key there, write it to `config`, then delete the
+OpenRouter makes and deletes management keys only on its website, so the engine has no `config/rotate-root` and keeps no record
+of a renewal. Make the new key there, write it to `config`, then delete the
 old key there. The engine asks OpenRouter about the new key before it stores it. If that fails, the old key stays in use.
 
 ## Contributing
