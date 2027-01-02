@@ -9,14 +9,21 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
 )
 
-const configPath = "config"
+const (
+	configPath     = "config"
+	defaultAddress = "https://openrouter.ai/api/v1"
+)
 
 type config struct {
+	Address       string `json:"address"`
+	CACert        string `json:"ca_cert"`
 	ManagementKey string `json:"management_key"`
 }
 
@@ -24,9 +31,18 @@ func (b *backend) pathConfig() *framework.Path {
 	return &framework.Path{
 		Pattern:         configPath,
 		HelpSynopsis:    "Set the management key. OpenRouter has to accept it before it replaces the old one.",
-		HelpDescription: "Stores the required management_key after checking it with OpenRouter. Reads return a short fingerprint instead of the key.",
+		HelpDescription: "Stores address, ca_cert and the required management_key after checking the key with OpenRouter. Every write replaces all three. Reads return a short fingerprint instead of the key.",
 		DisplayAttrs:    &framework.DisplayAttributes{OperationPrefix: "openrouter", OperationSuffix: "config"},
 		Fields: map[string]*framework.FieldSchema{
+			"address": {
+				Type:        framework.TypeString,
+				Description: "Base URL of the OpenRouter API: https, without user, query, fragment, percent sign or dot segment.",
+				Default:     defaultAddress,
+			},
+			"ca_cert": {
+				Type:        framework.TypeString,
+				Description: "PEM certificates to trust for the address instead of the system's. Optional.",
+			},
 			"management_key": {
 				Type:         framework.TypeString,
 				Description:  "OpenRouter management key, best limited to one workspace. Reading never shows it.",
@@ -37,10 +53,12 @@ func (b *backend) pathConfig() *framework.Path {
 		Operations: map[logical.Operation]framework.OperationHandler{
 			logical.ReadOperation: &framework.PathOperation{
 				Callback: b.configRead,
-				Summary:  "Read the management key fingerprint",
+				Summary:  "Read the configuration",
 				Responses: map[int][]framework.Response{http.StatusOK: {{
-					Description: "The fingerprint of the stored management key.",
+					Description: "The address, the trusted certificates and the fingerprint of the stored management key.",
 					Fields: map[string]*framework.FieldSchema{
+						"address":     {Type: framework.TypeString, Description: "Base URL of the OpenRouter API"},
+						"ca_cert":     {Type: framework.TypeString, Description: "PEM certificates trusted for the address"},
 						"fingerprint": {Type: framework.TypeString, Description: "Short fingerprint of the management key"},
 					},
 				}}, http.StatusNoContent: {{Description: "No management key is configured."}}},
@@ -93,14 +111,27 @@ func (b *backend) configRead(ctx context.Context, req *logical.Request, _ *frame
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(c.ManagementKey))
-	return &logical.Response{Data: map[string]any{"fingerprint": hex.EncodeToString(sum[:6])}}, nil
+	return &logical.Response{Data: map[string]any{
+		"address": c.Address, "ca_cert": c.CACert, "fingerprint": hex.EncodeToString(sum[:6]),
+	}}, nil
 }
 
 func (b *backend) configWrite(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
 	if resp := refuseUnknownFields(req, d); resp != nil {
 		return resp, nil
 	}
-	c := config{ManagementKey: d.Get("management_key").(string)}
+	c := config{
+		Address:       d.Get("address").(string),
+		CACert:        d.Get("ca_cert").(string),
+		ManagementKey: d.Get("management_key").(string),
+	}
+	c.Address = strings.TrimSuffix(c.Address, "/")
+	// Every call appends its path to the address: a query, a fragment or a dot segment, also an escaped one, would change where the call
+	// goes, and a user would show in every config read.
+	if u, err := url.Parse(c.Address); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		strings.ContainsAny(c.Address, "?#%") || strings.TrimSuffix(u.JoinPath().Path, "/") != u.Path {
+		return logical.ErrorResponse("address has to be an https:// URL without user, query, fragment, percent sign or dot segment"), nil
+	}
 	if c.ManagementKey == "" {
 		return logical.ErrorResponse("management_key is required"), nil
 	}
@@ -109,7 +140,7 @@ func (b *backend) configWrite(ctx context.Context, req *logical.Request, d *fram
 			IsManagementKey bool `json:"is_management_key"`
 		} `json:"data"`
 	}
-	if err := b.call(ctx, c.ManagementKey, http.MethodGet, "/key", nil, &key); err != nil {
+	if err := c.call(ctx, c.ManagementKey, http.MethodGet, "/key", nil, &key); err != nil {
 		return nil, fmt.Errorf("nothing stored, the new key does not work: %w", err)
 	}
 	if !key.Data.IsManagementKey {
@@ -136,6 +167,7 @@ func getConfig(ctx context.Context, s logical.Storage) (*config, error) {
 	if entry == nil {
 		return nil, errNoConfig
 	}
-	c := new(config)
+	// An entry stored before address existed holds none: it keeps the default.
+	c := &config{Address: defaultAddress}
 	return c, entry.DecodeJSON(c)
 }

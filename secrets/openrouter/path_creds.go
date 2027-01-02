@@ -42,8 +42,10 @@ func (b *backend) pathCreds() *framework.Path {
 // secretKey has no Renew: the expiry at OpenRouter is set when the key is made.
 func (b *backend) secretKey() *framework.Secret {
 	return &framework.Secret{
-		Type:   "openrouter_key",
-		Fields: map[string]*framework.FieldSchema{"key": {Type: framework.TypeString, Description: "OpenRouter API key"}},
+		Type: "openrouter_key",
+		Fields: map[string]*framework.FieldSchema{"key": {
+			Type: framework.TypeString, Description: "OpenRouter API key", DisplayAttrs: &framework.DisplayAttributes{Sensitive: true},
+		}},
 		Revoke: b.credsRevoke,
 	}
 }
@@ -80,7 +82,7 @@ func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framew
 			Hash string `json:"hash"`
 		} `json:"data"`
 	}
-	if err := b.call(ctx, c.ManagementKey, http.MethodPost, "/keys", createRequest{
+	if err := c.call(ctx, c.ManagementKey, http.MethodPost, "/keys", createRequest{
 		Name:         "openbao-" + name,
 		LimitUSD:     r.LimitUSD,
 		IncludeBYOK:  true,
@@ -88,7 +90,7 @@ func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framew
 	}, &made); err != nil {
 		return nil, err
 	}
-	if made.Key == "" || made.Data.Hash == "" {
+	if made.Key == "" || !pathName(made.Data.Hash) {
 		return nil, errors.New("openrouter answered without a key")
 	}
 
@@ -103,14 +105,14 @@ func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framew
 
 func (b *backend) credsRevoke(ctx context.Context, req *logical.Request, _ *framework.FieldData) (*logical.Response, error) {
 	hash, _ := req.Secret.InternalData["hash"].(string)
-	if hash == "" {
-		return nil, errors.New("the lease holds no key hash")
+	if !pathName(hash) {
+		return nil, errors.New("the lease holds no usable key hash")
 	}
 	c, err := getConfig(ctx, req.Storage)
 	if err != nil {
 		return nil, err
 	}
-	err = b.call(ctx, c.ManagementKey, http.MethodDelete, "/keys/"+url.PathEscape(hash), nil, nil)
+	err = c.call(ctx, c.ManagementKey, http.MethodDelete, "/keys/"+url.PathEscape(hash), nil, nil)
 	var status statusError
 	if errors.As(err, &status) && status.status == http.StatusNotFound {
 		return nil, nil // somebody deleted the key: the lease has nothing left to end
