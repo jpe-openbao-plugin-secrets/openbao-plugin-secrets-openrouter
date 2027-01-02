@@ -7,7 +7,7 @@ These paths are relative to the engine mount. Example answers use made-up values
 Methods: GET, PUT or POST, DELETE.
 
 Fields: management_key is required for writes. Address is optional and defaults to `https://openrouter.ai/api/v1`;
-it is an `https://` URL without user, query, fragment or dot segment, and a slash at its end is dropped. Ca_cert is
+it is an `https://` URL without user, query, fragment, percent sign or dot segment, and a slash at its end is dropped. Ca_cert is
 optional: PEM certificates, and nothing else, to trust for the address instead of the system's. Every write replaces
 all three. Reads return address, ca_cert and fingerprint, never the key.
 

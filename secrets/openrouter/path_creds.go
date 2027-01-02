@@ -105,8 +105,8 @@ func (b *backend) credsRead(ctx context.Context, req *logical.Request, d *framew
 
 func (b *backend) credsRevoke(ctx context.Context, req *logical.Request, _ *framework.FieldData) (*logical.Response, error) {
 	hash, _ := req.Secret.InternalData["hash"].(string)
-	if hash == "" {
-		return nil, errors.New("the lease holds no key hash")
+	if !pathName(hash) {
+		return nil, errors.New("the lease holds no usable key hash")
 	}
 	c, err := getConfig(ctx, req.Storage)
 	if err != nil {

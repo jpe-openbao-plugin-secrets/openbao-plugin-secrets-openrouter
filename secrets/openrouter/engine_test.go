@@ -179,17 +179,18 @@ func TestConfigKeepsTheOldKeyUnlessTheNewOneWorks(t *testing.T) {
 		"status 401":                 e.config("unknown"),
 		"not a management key":       e.config("inference-key"),
 		// ca_cert is left out: a write replaces every field, so the stored certificate does not count.
-		"failed to verify certificate":            {"address": e.address, "management_key": otherKey},
-		"PEM certificates and nothing else: text": {"address": e.address, "ca_cert": "no certificate", "management_key": otherKey},
+		"failed to verify certificate":                   {"address": e.address, "management_key": otherKey},
+		"PEM certificates and nothing else: text":        {"address": e.address, "ca_cert": "no certificate", "management_key": otherKey},
+		"PEM certificates and nothing else: text before": {"address": e.address, "ca_cert": "text before\n" + e.caCert, "management_key": otherKey},
 		"PEM certificates and nothing else: key": {
 			"address": e.address, "ca_cert": e.caCert + string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("no key")})), "management_key": otherKey,
 		},
 	}
 	for _, address := range []string{
-		"http" + strings.TrimPrefix(e.address, "https"), "https://", e.address + "?q=1", e.address + "?", e.address + "#f", e.address + "#", e.address + "/a/../b",
+		"http" + strings.TrimPrefix(e.address, "https"), "https://", e.address + "?q=1", e.address + "?", e.address + "#f", e.address + "#", e.address + "/a/../b", e.address + "/%2e%2e/x",
 		strings.Replace(e.address, "https://", "https://user:password@", 1),
 	} {
-		refused["https:// URL without user, query, fragment or dot segment: "+address] = map[string]any{"address": address, "ca_cert": e.caCert, "management_key": otherKey}
+		refused["https:// URL without user, query, fragment, percent sign or dot segment: "+address] = map[string]any{"address": address, "ca_cert": e.caCert, "management_key": otherKey}
 	}
 	for want, bad := range refused {
 		want, _, _ = strings.Cut(want, ": ")
@@ -419,11 +420,18 @@ func TestCACertReplacesTheSystemCertificates(t *testing.T) {
 func TestKeyHashThatChangesAPathIsRefused(t *testing.T) {
 	e := newTestEngine(t, 48*time.Hour)
 	e.setup()
+	secret := e.must(logical.ReadOperation, "creds/agent", nil).Secret
 	e.fake.answer = http.StatusOK
 	for _, hash := range []string{"..", ".", "a/b"} {
 		e.fake.answerBody = fmt.Sprintf(`{"key":"k","data":{"hash":%q}}`, hash)
 		if _, err := e.do(logical.ReadOperation, "creds/agent", nil); err == nil {
 			t.Fatalf("a key with the hash %q was handed out", hash)
+		}
+		secret.InternalData["hash"] = hash
+		if _, err := e.HandleRequest(context.Background(), &logical.Request{
+			Operation: logical.RevokeOperation, Storage: e.storage, Secret: secret,
+		}); err == nil {
+			t.Fatalf("a lease with the hash %q was sent to OpenRouter", hash)
 		}
 	}
 }
